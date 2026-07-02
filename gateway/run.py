@@ -8000,6 +8000,15 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
         if canonical == "profile":
             return await self._handle_profile_command(event)
 
+        if canonical == "project":
+            return await self._handle_project_command(event)
+
+        if canonical == "pulse":
+            return await self._handle_pulse_command(event)
+
+        if canonical == "finalize":
+            return await self._handle_finalize_command(event)
+
         if canonical == "whoami":
             return await self._handle_whoami_command(event)
 
@@ -12626,7 +12635,11 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
             user_id=str(context.source.user_id) if context.source.user_id else "",
             user_name=str(context.source.user_name) if context.source.user_name else "",
             session_key=context.session_key,
+            session_id=context.session_id,
+            soul_project_key=context.soul_project_key or "",
+            soul_project_path=context.soul_project_path or "",
             message_id=str(context.source.message_id) if context.source.message_id else "",
+            cwd=context.soul_project_path or "",
         )
 
     def _clear_session_env(self, tokens: list) -> None:

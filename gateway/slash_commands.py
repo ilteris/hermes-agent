@@ -243,6 +243,188 @@ class GatewaySlashCommandsMixin:
 
         return "\n".join(lines)
 
+    def _get_gateway_session_entry(self, event: MessageEvent):
+        source = event.source
+        session_key = self._session_key_for_source(source)
+        entry = self.session_store.get_or_create_session(source)
+        return session_key, entry
+
+    def _save_gateway_session_store(self) -> None:
+        save = getattr(self.session_store, "_save", None)
+        if callable(save):
+            save()
+
+    async def _handle_project_command(self, event: MessageEvent) -> str:
+        """Handle /project — show, list, bind, or clear gateway project binding."""
+        from hermes_cli.soul_project import SoulProjectError, list_projects, resolve_project
+
+        raw = event.get_command_args().strip()
+        try:
+            args = shlex.split(raw) if raw else []
+        except ValueError as exc:
+            return f"Invalid /project arguments: {exc}"
+        session_key, entry = self._get_gateway_session_entry(event)
+
+        if args and args[0].lower() == "list":
+            try:
+                projects = list_projects()
+            except SoulProjectError as exc:
+                return f"Project list unavailable: {exc}"
+            if not projects:
+                return "No Soul projects found."
+            return "Available projects:\n" + "\n".join(
+                f"- {project.key}: {project.path}" for project in projects
+            )
+
+        if args and args[0].lower() == "clear":
+            entry.soul_project_key = None
+            entry.soul_project_path = None
+            entry.soul_project_bound_at = None
+            entry.updated_at = datetime.now()
+            self._save_gateway_session_store()
+            return "Cleared active project binding."
+
+        if args:
+            try:
+                project = resolve_project(" ".join(args))
+            except SoulProjectError as exc:
+                return f"Project binding failed: {exc}"
+            entry.soul_project_key = project.key
+            entry.soul_project_path = project.path
+            entry.soul_project_bound_at = datetime.utcnow().isoformat() + "Z"
+            entry.updated_at = datetime.now()
+            self._save_gateway_session_store()
+            return f"Bound project: {project.key}\nPath: {project.path}"
+
+        if entry.soul_project_key and entry.soul_project_path:
+            return (
+                f"Active project: {entry.soul_project_key}\n"
+                f"Path: {entry.soul_project_path}\n"
+                f"Session: {session_key}"
+            )
+        return f"Active project: none\nSession: {session_key}"
+
+    def _extract_project_override(self, args: list[str]) -> tuple[str | None, list[str]]:
+        cleaned: list[str] = []
+        project: str | None = None
+        index = 0
+        while index < len(args):
+            arg = args[index]
+            if arg in {"-p", "--project"} and index + 1 < len(args):
+                project = args[index + 1]
+                index += 2
+                continue
+            if arg.startswith("--project="):
+                project = arg.split("=", 1)[1]
+                index += 1
+                continue
+            cleaned.append(arg)
+            index += 1
+        return project, cleaned
+
+    async def _handle_pulse_command(self, event: MessageEvent) -> str:
+        """Handle /pulse using explicit or bound project context."""
+        import subprocess
+
+        from hermes_cli.soul_project import SoulProjectError, resolve_project
+
+        raw = event.get_command_args().strip()
+        try:
+            args = shlex.split(raw) if raw else []
+        except ValueError as exc:
+            return f"Invalid /pulse arguments: {exc}"
+
+        explicit_project, cleaned_args = self._extract_project_override(args)
+        if explicit_project is None and cleaned_args and not cleaned_args[0].startswith("-"):
+            try:
+                resolved = resolve_project(cleaned_args[0])
+                explicit_project = resolved.key
+                cleaned_args = cleaned_args[1:]
+            except SoulProjectError:
+                pass
+
+        _session_key, entry = self._get_gateway_session_entry(event)
+        project_path = None
+        if explicit_project:
+            try:
+                project_path = resolve_project(explicit_project).path
+            except SoulProjectError as exc:
+                return f"Project resolution failed: {exc}"
+        elif entry.soul_project_path:
+            project_path = entry.soul_project_path
+
+        if not cleaned_args:
+            cleaned_args = ["--agent-summary"]
+        argv = ["soul", "pulse"]
+        if project_path:
+            argv.append(project_path)
+        argv.extend(cleaned_args)
+
+        try:
+            result = await asyncio.to_thread(
+                subprocess.run,
+                argv,
+                cwd=project_path or os.getcwd(),
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except FileNotFoundError:
+            return "soul CLI not found on PATH."
+        except subprocess.TimeoutExpired:
+            return "soul pulse timed out after 120s."
+        output = "\n".join(part for part in (result.stdout.strip(), result.stderr.strip()) if part)
+        suffix = f"\nsoul pulse exited with status {result.returncode}" if result.returncode != 0 else ""
+        return (output or "soul pulse returned no output") + suffix
+
+    async def _handle_finalize_command(self, event: MessageEvent) -> str:
+        """Handle /finalize through the Hermes bridge when project-bound."""
+        import subprocess
+
+        from hermes_cli.soul_project import SoulProjectError, resolve_project
+
+        raw = event.get_command_args().strip()
+        try:
+            args = shlex.split(raw) if raw else []
+        except ValueError as exc:
+            return f"Invalid /finalize arguments: {exc}"
+
+        explicit_project, cleaned_args = self._extract_project_override(args)
+        _session_key, entry = self._get_gateway_session_entry(event)
+        project_key = explicit_project or entry.soul_project_key
+        if not project_key:
+            return "Bind a project first with /project <key>, or pass /finalize -p <key> ..."
+        try:
+            project = resolve_project(project_key)
+        except SoulProjectError as exc:
+            return f"Project resolution failed: {exc}"
+
+        if not cleaned_args:
+            return (
+                f"Project {project.key} is bound. Provide explicit Quad fields to finalize, "
+                "or ask me to finalize in a normal message so I can synthesize them."
+            )
+
+        bridge = Path.home() / "soul-cli" / "soul" / "kernel" / "commands" / "soul_hermes_bridge.py"
+        python = "/opt/homebrew/bin/python3" if Path("/opt/homebrew/bin/python3").exists() else sys.executable
+        argv = [python, str(bridge), "--project", project.key, "--finalize", *cleaned_args]
+        try:
+            result = await asyncio.to_thread(
+                subprocess.run,
+                argv,
+                cwd=project.path,
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+        except FileNotFoundError:
+            return "soul Hermes bridge or Python runtime not found."
+        except subprocess.TimeoutExpired:
+            return "soul Hermes bridge finalization timed out after 300s."
+        output = "\n".join(part for part in (result.stdout.strip(), result.stderr.strip()) if part)
+        suffix = f"\nHermes bridge exited with status {result.returncode}" if result.returncode != 0 else ""
+        return (output or "soul Hermes bridge returned no output") + suffix
+
     async def _handle_whoami_command(self, event: MessageEvent) -> str:
         """Handle /whoami — show the user's slash command access on this scope.
 
