@@ -7481,6 +7481,269 @@ class HermesCLI(CLIAgentSetupMixin, CLICommandsMixin):
             print(f"    2. Or configure settings in {display_hermes_home()}/config.yaml")
             print()
     
+    def _handle_project_command(self, cmd_original: str) -> None:
+        """Show, list, bind, or clear the Soul project for this Hermes session."""
+        import shlex
+
+        from hermes_cli.soul_project import (
+            SoulProjectError,
+            clear_bound_project,
+            get_bound_project,
+            list_projects,
+            resolve_project,
+            set_bound_project,
+        )
+
+        session_id = getattr(self, "session_id", None)
+        payload = cmd_original.split(None, 1)[1].strip() if len(cmd_original.split(None, 1)) > 1 else ""
+        try:
+            args = shlex.split(payload) if payload else []
+        except ValueError as exc:
+            self._console_print(f"Invalid /project arguments: {exc}")
+            return
+
+        if args and args[0].lower() == "list":
+            try:
+                projects = list_projects()
+            except SoulProjectError as exc:
+                self._console_print(f"Project list unavailable: {exc}")
+                return
+            if not projects:
+                self._console_print("No Soul projects found.")
+                return
+            lines = ["Available projects:"]
+            lines.extend(f"- {project.key}: {project.path}" for project in projects)
+            self._console_print("\n".join(lines))
+            return
+
+        if args and args[0].lower() == "clear":
+            try:
+                clear_bound_project(session_id, None)
+            except SoulProjectError as exc:
+                self._console_print(f"Project binding not cleared: {exc}")
+                return
+            try:
+                from agent.runtime_cwd import clear_session_cwd
+
+                clear_session_cwd()
+            except Exception:
+                pass
+            self._console_print("Cleared active project binding.")
+            return
+
+        if args:
+            try:
+                project = resolve_project(" ".join(args))
+                set_bound_project(session_id, None, project)
+            except SoulProjectError as exc:
+                self._console_print(f"Project binding failed: {exc}")
+                return
+            try:
+                from agent.runtime_cwd import set_session_cwd
+
+                set_session_cwd(project.path)
+            except Exception:
+                pass
+            self._console_print(f"Bound project: {project.key}\nPath: {project.path}")
+            return
+
+        lines = []
+        try:
+            bound = get_bound_project(session_id, None)
+        except SoulProjectError:
+            bound = None
+        if bound:
+            lines.append(f"Active project: {bound.key}")
+            lines.append(f"Path: {bound.path}")
+        else:
+            lines.append("Active project: none")
+
+        cwd = os.getenv("TERMINAL_CWD") or os.getcwd()
+        lines.append(f"Current cwd: {cwd}")
+        try:
+            inferred = resolve_project(cwd)
+        except SoulProjectError:
+            inferred = None
+        if inferred:
+            lines.append(f"Inferred cwd project: {inferred.key}")
+            lines.append(f"Inferred path: {inferred.path}")
+        else:
+            lines.append("Inferred cwd project: none")
+        self._console_print("\n".join(lines))
+
+    def _handle_soul_pulse_command(self, cmd_original: str) -> None:
+        """Run `soul pulse`, preferring an explicit or bound Soul project."""
+        import shlex
+        import subprocess
+
+        from hermes_cli.soul_project import SoulProjectError, get_bound_project, resolve_project
+
+        payload = cmd_original.split(None, 1)[1].strip() if len(cmd_original.split(None, 1)) > 1 else ""
+        try:
+            args = shlex.split(payload) if payload else []
+        except ValueError as exc:
+            self._console_print(f"Invalid /pulse arguments: {exc}")
+            return
+
+        project_path: str | None = None
+        cleaned_args: list[str] = []
+        index = 0
+        while index < len(args):
+            arg = args[index]
+            if arg in {"-p", "--project"} and index + 1 < len(args):
+                try:
+                    project_path = resolve_project(args[index + 1]).path
+                except SoulProjectError as exc:
+                    self._console_print(f"Project resolution failed: {exc}")
+                    return
+                index += 2
+                continue
+            if arg.startswith("--project="):
+                try:
+                    project_path = resolve_project(arg.split("=", 1)[1]).path
+                except SoulProjectError as exc:
+                    self._console_print(f"Project resolution failed: {exc}")
+                    return
+                index += 1
+                continue
+            if index == 0 and not arg.startswith("-"):
+                try:
+                    project_path = resolve_project(arg).path
+                    index += 1
+                    continue
+                except SoulProjectError:
+                    pass
+            cleaned_args.append(arg)
+            index += 1
+
+        if project_path is None:
+            try:
+                bound = get_bound_project(getattr(self, "session_id", None), None)
+            except SoulProjectError:
+                bound = None
+            if bound is not None:
+                project_path = bound.path
+
+        if not cleaned_args:
+            cleaned_args = ["--agent-summary"]
+
+        argv = ["soul", "pulse"]
+        if project_path:
+            argv.append(project_path)
+        argv.extend(cleaned_args)
+        cwd = project_path or os.getenv("TERMINAL_CWD") or os.getcwd()
+        try:
+            result = subprocess.run(
+                argv,
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except FileNotFoundError:
+            self._console_print("soul CLI not found on PATH. Install/configure soul before using /pulse.")
+            return
+        except subprocess.TimeoutExpired:
+            self._console_print("soul pulse timed out after 120s.")
+            return
+
+        output = "\n".join(part for part in (result.stdout.strip(), result.stderr.strip()) if part)
+        self._console_print(output or "soul pulse returned no output")
+        if result.returncode != 0:
+            self._console_print(f"soul pulse exited with status {result.returncode}")
+
+    def _handle_soul_finalize_command(self, cmd_original: str) -> None:
+        """Finalize through Soul: queue agent synthesis, or run explicit args."""
+        import shlex
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        from hermes_cli.soul_project import SoulProjectError, get_bound_project, resolve_project
+
+        payload = cmd_original.split(None, 1)[1].strip() if len(cmd_original.split(None, 1)) > 1 else ""
+        bound = None
+        try:
+            bound = get_bound_project(getattr(self, "session_id", None), None)
+        except SoulProjectError:
+            bound = None
+        if not payload:
+            project_clause = (
+                f" The active Soul project binding is `{bound.key}` at `{bound.path}`; include it in the Quad and finalizer command."
+                if bound
+                else ""
+            )
+            self._pending_agent_seed = (
+                "Finalize this Hermes session now. Follow the codex_finalize_protocol "
+                "from the system prompt exactly: synthesize the Strategic Quad from "
+                "this conversation, run one direct `soul finalize --codex ...` command "
+                "with the Quad fields, include `--session-id \"$SOUL_SESSION_ID\"` when "
+                "that environment variable is present, then report the real finalizer output. "
+                "Do not ask for confirmation."
+                + project_clause
+            )
+            self._console_print("Queued Soul finalization as the next agent turn.")
+            return
+
+        try:
+            args = shlex.split(payload)
+        except ValueError as exc:
+            self._console_print(f"Invalid /finalize arguments: {exc}")
+            return
+
+        project = bound
+        cleaned_args: list[str] = []
+        index = 0
+        while index < len(args):
+            arg = args[index]
+            if arg in {"-p", "--project"} and index + 1 < len(args):
+                try:
+                    project = resolve_project(args[index + 1])
+                except SoulProjectError as exc:
+                    self._console_print(f"Project resolution failed: {exc}")
+                    return
+                index += 2
+                continue
+            if arg.startswith("--project="):
+                try:
+                    project = resolve_project(arg.split("=", 1)[1])
+                except SoulProjectError as exc:
+                    self._console_print(f"Project resolution failed: {exc}")
+                    return
+                index += 1
+                continue
+            cleaned_args.append(arg)
+            index += 1
+
+        if project:
+            bridge = Path.home() / "soul-cli" / "soul" / "kernel" / "commands" / "soul_hermes_bridge.py"
+            python = "/opt/homebrew/bin/python3" if Path("/opt/homebrew/bin/python3").exists() else sys.executable
+            argv = [python, str(bridge), "--project", project.key, "--finalize", *cleaned_args]
+            cwd = project.path
+        else:
+            has_source = "--codex" in cleaned_args or "--source" in cleaned_args or any(a.startswith("--source=") for a in cleaned_args)
+            argv = ["soul", "finalize", *([] if has_source else ["--codex"]), *cleaned_args]
+            cwd = os.getenv("TERMINAL_CWD") or os.getcwd()
+        try:
+            result = subprocess.run(
+                argv,
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+        except FileNotFoundError:
+            self._console_print("soul CLI/bridge not found on PATH. Install/configure soul before using /finalize.")
+            return
+        except subprocess.TimeoutExpired:
+            self._console_print("soul finalize timed out after 300s.")
+            return
+
+        output = "\n".join(part for part in (result.stdout.strip(), result.stderr.strip()) if part)
+        self._console_print(output or "soul finalize returned no output")
+        if result.returncode != 0:
+            self._console_print(f"soul finalize exited with status {result.returncode}")
+
     def process_command(self, command: str) -> bool:
         """
         Process a slash command.
@@ -7525,6 +7788,12 @@ class HermesCLI(CLIAgentSetupMixin, CLICommandsMixin):
             self.show_help()
         elif canonical == "profile":
             self._handle_profile_command()
+        elif canonical == "project":
+            self._handle_project_command(cmd_original)
+        elif canonical == "pulse":
+            self._handle_soul_pulse_command(cmd_original)
+        elif canonical == "finalize":
+            self._handle_soul_finalize_command(cmd_original)
         elif canonical == "tools":
             self._handle_tools_command(cmd_original)
         elif canonical == "toolsets":

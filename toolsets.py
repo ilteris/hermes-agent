@@ -155,6 +155,16 @@ TOOLSETS = {
         "tools": ["terminal", "process"],
         "includes": []
     },
+
+    "soul": {
+        "description": "Soul CLI project and work lifecycle tools",
+        "tools": [
+            "soul_project_resolve", "soul_project_current", "soul_project_set",
+            "soul_work_begin", "soul_work_status", "soul_work_verify",
+            "soul_work_review", "soul_work_close",
+        ],
+        "includes": []
+    },
     
     "moa": {
         "description": "Advanced reasoning and problem-solving tools",

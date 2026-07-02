@@ -185,6 +185,8 @@ class SessionContext:
     session_id: str = ""
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+    soul_project_key: Optional[str] = None
+    soul_project_path: Optional[str] = None
     
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -301,6 +303,16 @@ def build_session_context_prompt(
     # Channel topic (if available - provides context about the channel's purpose)
     if context.source.chat_topic:
         lines.append(f"**Channel Topic:** {context.source.chat_topic}")
+
+    if context.soul_project_key and context.soul_project_path:
+        lines.append("")
+        lines.append("**Active project:**")
+        lines.append(f"- key: {context.soul_project_key}")
+        lines.append(f"- path: {context.soul_project_path}")
+        lines.append(
+            f"- Project operations should use soul-cli with `-p {context.soul_project_key}`."
+        )
+        lines.append("- This explicit binding overrides launch cwd and gateway cwd.")
 
     if context.source.platform == Platform.MATRIX:
         src = context.source
@@ -517,6 +529,12 @@ class SessionEntry:
     resume_reason: Optional[str] = None  # e.g. "restart_timeout"
     last_resume_marked_at: Optional[datetime] = None
 
+    # Explicit Soul project binding for gateway sessions. These fields are
+    # optional and load backward-compatibly from older sessions.json entries.
+    soul_project_key: Optional[str] = None
+    soul_project_path: Optional[str] = None
+    soul_project_bound_at: Optional[str] = None
+
     def to_dict(self) -> Dict[str, Any]:
         result = {
             "session_key": self.session_key,
@@ -543,6 +561,9 @@ class SessionEntry:
                 if self.last_resume_marked_at
                 else None
             ),
+            "soul_project_key": self.soul_project_key,
+            "soul_project_path": self.soul_project_path,
+            "soul_project_bound_at": self.soul_project_bound_at,
             "is_fresh_reset": self.is_fresh_reset,
             "was_auto_reset": self.was_auto_reset,
             "auto_reset_reason": self.auto_reset_reason,
@@ -595,6 +616,9 @@ class SessionEntry:
             resume_pending=data.get("resume_pending", False),
             resume_reason=data.get("resume_reason"),
             last_resume_marked_at=last_resume_marked_at,
+            soul_project_key=data.get("soul_project_key"),
+            soul_project_path=data.get("soul_project_path"),
+            soul_project_bound_at=data.get("soul_project_bound_at"),
             is_fresh_reset=data.get("is_fresh_reset", False),
             was_auto_reset=data.get("was_auto_reset", False),
             auto_reset_reason=data.get("auto_reset_reason"),
@@ -1497,5 +1521,7 @@ def build_session_context(
         context.session_id = session_entry.session_id
         context.created_at = session_entry.created_at
         context.updated_at = session_entry.updated_at
+        context.soul_project_key = session_entry.soul_project_key
+        context.soul_project_path = session_entry.soul_project_path
     
     return context
