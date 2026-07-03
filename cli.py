@@ -7716,9 +7716,16 @@ class HermesCLI(CLIAgentSetupMixin, CLICommandsMixin):
             index += 1
 
         if project:
-            bridge = Path.home() / "soul-cli" / "soul" / "kernel" / "commands" / "soul_hermes_bridge.py"
-            python = "/opt/homebrew/bin/python3" if Path("/opt/homebrew/bin/python3").exists() else sys.executable
-            argv = [python, str(bridge), "--project", project.key, "--finalize", *cleaned_args]
+            argv = [
+                "soul",
+                "hermes",
+                "finalize",
+                "--project",
+                project.key,
+                "--session-id",
+                getattr(self, "session_id", "") or "",
+                *cleaned_args,
+            ]
             cwd = project.path
         else:
             has_source = "--codex" in cleaned_args or "--source" in cleaned_args or any(a.startswith("--source=") for a in cleaned_args)

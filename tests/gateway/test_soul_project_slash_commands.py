@@ -138,8 +138,17 @@ async def test_gateway_finalize_uses_bridge_with_bound_project(runner, project_e
         )
 
     assert "finalized" in result
-    assert "soul_hermes_bridge.py" in calls[0][0][1]
-    assert "--project" in calls[0][0]
-    assert "hermes-agent" in calls[0][0]
-    assert "--finalize" in calls[0][0]
+    assert calls[0][0] == [
+        "soul",
+        "hermes",
+        "finalize",
+        "--project",
+        "hermes-agent",
+        "--session-id",
+        runner.session_store.get_or_create_session(_event("/noop").source).session_id,
+        "--summary",
+        "done",
+        "--intent",
+        "ship",
+    ]
     assert calls[0][1]["cwd"] == str(project_env["hermes"])

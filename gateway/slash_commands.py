@@ -405,9 +405,16 @@ class GatewaySlashCommandsMixin:
                 "or ask me to finalize in a normal message so I can synthesize them."
             )
 
-        bridge = Path.home() / "soul-cli" / "soul" / "kernel" / "commands" / "soul_hermes_bridge.py"
-        python = "/opt/homebrew/bin/python3" if Path("/opt/homebrew/bin/python3").exists() else sys.executable
-        argv = [python, str(bridge), "--project", project.key, "--finalize", *cleaned_args]
+        argv = [
+            "soul",
+            "hermes",
+            "finalize",
+            "--project",
+            project.key,
+            "--session-id",
+            entry.session_id,
+            *cleaned_args,
+        ]
         try:
             result = await asyncio.to_thread(
                 subprocess.run,

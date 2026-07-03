@@ -181,8 +181,19 @@ def test_finalize_with_bound_project_runs_bridge(project_env):
     with patch("subprocess.run", side_effect=fake_run):
         assert cli_obj.process_command('/finalize --summary "done" --intent "ship"')
 
-    assert "soul_hermes_bridge.py" in calls[0][0][1]
-    assert calls[0][0][2:5] == ["--project", "hermes-agent", "--finalize"]
+    assert calls[0][0] == [
+        "soul",
+        "hermes",
+        "finalize",
+        "--project",
+        "hermes-agent",
+        "--session-id",
+        "session-1",
+        "--summary",
+        "done",
+        "--intent",
+        "ship",
+    ]
     assert calls[0][1]["cwd"] == str(project_env["hermes"].resolve())
 
 
@@ -200,5 +211,15 @@ def test_finalize_explicit_project_overrides_bound_project(project_env):
     with patch("subprocess.run", side_effect=fake_run):
         assert cli_obj.process_command('/finalize -p other-project --summary "done"')
 
-    assert calls[0][0][2:5] == ["--project", "other-project", "--finalize"]
+    assert calls[0][0] == [
+        "soul",
+        "hermes",
+        "finalize",
+        "--project",
+        "other-project",
+        "--session-id",
+        "session-1",
+        "--summary",
+        "done",
+    ]
     assert calls[0][1]["cwd"] == str(project_env["other"].resolve())
