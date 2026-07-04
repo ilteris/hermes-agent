@@ -25,6 +25,7 @@ _BINDINGS_FILENAME = "soul_project_bindings.json"
 _BINDINGS_FILE_MODE = 0o600
 _BINDING_SCHEMA_VERSION = "project-binding/v1"
 _SOUL_BINDING_TIMEOUT_SEC = 10
+_ACTIVE_PROJECT_STATUS = "active"
 
 
 class SoulProjectError(ValueError):
@@ -168,7 +169,7 @@ def _resolve_with_binding_contract(value: str, *, by_path: bool, source: str) ->
     return _project_from_binding_payload(payload, source=source)
 
 
-def list_projects() -> list[SoulProject]:
+def list_projects(*, include_inactive: bool = False) -> list[SoulProject]:
     """Return known Soul projects sorted by key.
 
     Listing remains manifest-backed because ``soul project binding`` resolves one
@@ -178,6 +179,10 @@ def list_projects() -> list[SoulProject]:
 
     projects: list[SoulProject] = []
     for key, raw in sorted(_load_projects_manifest().items()):
+        if not include_inactive and isinstance(raw, dict):
+            status = str(raw.get("status") or _ACTIVE_PROJECT_STATUS)
+            if status != _ACTIVE_PROJECT_STATUS:
+                continue
         project = _project_from_manifest(str(key), raw, source="none")
         if project is not None:
             projects.append(project)
